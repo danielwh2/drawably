@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   type RoughOptions,
+  roughArrow,
   roughCheckmark,
+  roughCircle,
+  roughEllipse,
   roughLine,
   roughRoundedRect,
   scribbleFill,
@@ -46,6 +49,11 @@ describe("rough generators", () => {
 describe("variants", () => {
   const gen = (ro: RoughOptions) => roughRoundedRect(0, 0, 100, 40, 8, ro);
 
+  it("preserves the first frame of a seeded line across builds", () => {
+    const [frame] = variants((opts) => roughLine(0, 0, 12, 0, opts), { seed: 42, roughness: 1, boil: 0.3 });
+    expect(frame).toBe("M0.24 0.12Q6.99 0.62 9.10 0.38L11.21 0.14M-1.01 0.79Q7.46 -0.00 9.30 0.83L11.13 1.66");
+  });
+
   it("returns 3 distinct deterministic frames when boiling", () => {
     const bo = { ...o, boil: 0.5 };
     const a = variants(gen, bo);
@@ -73,9 +81,13 @@ describe("variants", () => {
   });
 });
 
-import { roughArrow, roughCircle, roughEllipse } from "../src/rough.js";
-
 describe("roughEllipse", () => {
+  it("draws no path when the inset leaves a zero-radius circle", () => {
+    expect(roughCircle(3, 3, 0, o)).toBe("");
+    expect(roughEllipse(3, 3, 0, 0, o)).toBe("");
+    expect(roughCircle(3, 3, 0.5, o)).toMatch(/^M/);
+  });
+
   it("is deterministic, double-stroked and closed", () => {
     const d = roughEllipse(50, 20, 40, 15, o);
     expect(d).toBe(roughEllipse(50, 20, 40, 15, o));

@@ -1,8 +1,30 @@
-import { act } from "react";
+import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { useRef } from "react";
-import { DrawablyArrow, DrawablyBadge, DrawablyButton, DrawablyCheckbox, DrawablyCircle, DrawablyHighlight, DrawablyList, DrawablySelect, DrawablyTextarea, DrawablyUnderline } from "../src/react.js";
+import {
+  DrawablyAlert,
+  DrawablyArrow,
+  DrawablyBadge,
+  DrawablyButton,
+  DrawablyCard,
+  DrawablyCheckbox,
+  DrawablyChip,
+  DrawablyCircle,
+  DrawablyHighlight,
+  DrawablyInput,
+  DrawablyKbd,
+  DrawablyList,
+  DrawablyPager,
+  DrawablyQuote,
+  DrawablyRadio,
+  DrawablySelect,
+  DrawablySteps,
+  DrawablyTabs,
+  DrawablyTextarea,
+  DrawablyToggle,
+  DrawablyTooltip,
+  DrawablyUnderline,
+} from "../src/react.js";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,9 +51,34 @@ it("DrawablyButton renders a button and attaches chrome on mount", () => {
 
 it("DrawablyButton detaches on unmount", () => {
   act(() => root.render(<DrawablyButton seed={1}>Done</DrawablyButton>));
+  const button = host.querySelector("button")!;
   act(() => root.render(<span />));
-  expect(host.querySelector("svg")).toBeNull();
+  expect(button.querySelector("svg")).toBeNull();
+  expect(button.className).toBe("");
 });
+
+it.each([
+  ["checkbox", DrawablyCheckbox],
+  ["radio", DrawablyRadio],
+  ["toggle", DrawablyToggle],
+  ["chip", DrawablyChip],
+] as const)(
+  "%s mirrors controlled checked updates without redrawing",
+  (_, Control) => {
+    const render = (checked: boolean) => act(() => root.render(<Control checked={checked} readOnly />));
+    render(false);
+    const input = host.querySelector("input")!;
+    const wrap = input.parentElement!;
+    const path = wrap.querySelector("path");
+    expect(path).toBeTruthy();
+    for (const checked of [true, false]) {
+      render(checked);
+      expect(input.checked).toBe(checked);
+      expect(wrap.hasAttribute("data-checked")).toBe(checked);
+      expect(wrap.querySelector("path")).toBe(path);
+    }
+  },
+);
 
 it("DrawablyCheckbox wires the inner input", () => {
   act(() => root.render(<DrawablyCheckbox seed={1} defaultChecked />));
@@ -55,6 +102,55 @@ it("DrawablyButton keeps its sketch across state changes", () => {
   act(() => root.render(<DrawablyButton state="loading">Done</DrawablyButton>));
   expect(host.querySelector("button")?.dataset.state).toBe("loading");
   expect(host.querySelector("path")?.getAttribute("d")).toBe(d);
+});
+
+it("keeps the original sketches when React replaces plain text", () => {
+  const render = (label: string) => act(() => root.render(
+    <>
+      <DrawablyButton state={label === "Save" ? "idle" : "loading"}>{label}</DrawablyButton>
+      <DrawablyCard>{label}</DrawablyCard>
+      <DrawablyUnderline>{label}</DrawablyUnderline>
+    </>,
+  ));
+  render("Save");
+  const sketches = [...host.querySelectorAll("svg")];
+  expect(sketches).toHaveLength(3);
+  render("Saving");
+  for (const [i, el] of [...host.children].entries()) {
+    expect(el.textContent).toBe("Saving");
+    expect(el.querySelector("svg")).toBe(sketches[i]);
+  }
+});
+
+it("drops old variant, tone and theme overrides when props change", () => {
+  act(() => root.render(<DrawablyButton seed={1} variant="solid" tone="danger" stroke="red" width={3} />));
+  act(() => root.render(<DrawablyButton seed={1} variant="outline" />));
+  const button = host.querySelector("button")!;
+  expect(button.classList.contains("drawably-button--outline")).toBe(true);
+  expect(button.classList.contains("drawably-button--solid")).toBe(false);
+  expect(button.classList.contains("drawably-button--danger")).toBe(false);
+  expect(button.style.getPropertyValue("--drawably-stroke")).toBe("");
+  expect(button.style.getPropertyValue("--drawably-width")).toBe("");
+});
+
+it("keeps sketch options on the wrapper and native props on the input", () => {
+  const render = (seed: number, name: string) => act(() => root.render(
+    <DrawablyInput className="field" name={name} seed={seed} boil={0} width={3} stroke="red" />,
+  ));
+  render(0, "address");
+  const input = host.querySelector("input")!;
+  const wrap = input.parentElement!;
+  const path = wrap.querySelector("path")!;
+  expect(wrap.classList.contains("field")).toBe(true);
+  expect(wrap.style.getPropertyValue("--drawably-width")).toBe("3");
+  expect(wrap.style.getPropertyValue("--drawably-stroke")).toBe("red");
+  expect(wrap.querySelectorAll(".drawably-outline")).toHaveLength(1);
+  expect(input.matches("[class], [seed], [boil], [width], [stroke]")).toBe(false);
+  render(0, "email");
+  expect(input.name).toBe("email");
+  expect(wrap.querySelector("path")).toBe(path);
+  render(1, "email");
+  expect(wrap.querySelector("path")?.getAttribute("d")).not.toBe(path.getAttribute("d"));
 });
 
 it("DrawablyButton survives a className change without losing its drawably classes", () => {
@@ -122,29 +218,33 @@ it("form set wrappers render native fields inside sketched wrappers", () => {
   expect(host.querySelectorAll("ul.drawably-list li > svg")).toHaveLength(2);
 });
 
-it("composites mount and unmount through the React wrappers", async () => {
-  const { DrawablyAlert, DrawablyChip, DrawablyKbd, DrawablyPager, DrawablyQuote, DrawablySteps, DrawablyTabs, DrawablyTooltip } = await import("../src/react.js");
-  function Demo() {
+it("composites mount, follow active changes and unmount through the React wrappers", () => {
+  function Demo({ active }: { active: number }) {
     const target = useRef<HTMLButtonElement>(null);
     return (
       <>
         <DrawablyChip seed={1} defaultChecked>pen</DrawablyChip>
-        <DrawablyTabs seed={1} active={1}><span>a</span><span>b</span></DrawablyTabs>
+        <DrawablyTabs seed={1} active={active}><span>a</span><span>b</span></DrawablyTabs>
         <button ref={target}>t</button>
         <DrawablyTooltip seed={1} to={target}>tip</DrawablyTooltip>
         <DrawablyAlert seed={1}><span data-tag>new</span> hi</DrawablyAlert>
         <DrawablySteps seed={1}><li>a</li></DrawablySteps>
         <DrawablyKbd seed={1}>K</DrawablyKbd>
         <DrawablyQuote seed={1}><span>q</span><footer>f</footer></DrawablyQuote>
-        <DrawablyPager seed={1} active={0}><button>1</button><button>2</button></DrawablyPager>
+        <DrawablyPager seed={1} active={active}><button>1</button><button>2</button></DrawablyPager>
       </>
     );
   }
-  act(() => root.render(<Demo />));
+  act(() => root.render(<Demo active={1} />));
   for (const cls of ["drawably-chip", "drawably-tabs", "drawably-tooltip", "drawably-alert", "drawably-steps", "drawably-kbd", "drawably-quote", "drawably-pager"])
     expect(host.querySelector(`.${cls}`), cls).not.toBeNull();
   expect(host.querySelector(".drawably-tabs > :nth-child(2)")?.classList.contains("drawably-underline")).toBe(true);
-  act(() => root.unmount());
-  expect(host.querySelectorAll("svg.drawably-svg")).toHaveLength(0);
+  expect(host.querySelector(".drawably-pager [aria-current]")?.textContent).toBe("2");
+  act(() => root.render(<Demo active={0} />));
+  expect(host.querySelector(".drawably-tabs .drawably-underline")?.textContent).toBe("a");
+  expect(host.querySelector(".drawably-pager [aria-current]")?.textContent).toBe("1");
+  const sketches = [...host.querySelectorAll(".drawably-host")];
+  act(() => root.render(null));
+  for (const el of sketches) expect(el.querySelector("svg.drawably-svg")).toBeNull();
   expect(document.body.querySelector("svg.drawably-arrow")).toBeNull();
 });
