@@ -29,6 +29,25 @@ function mountButton(opts: DrawablyButtonOptions = {}) {
   return { el, sketch: drawablyButton(el, opts) };
 }
 
+it.each([
+  ["button", "<button>Save</button>", drawablyButton],
+  ["card", "<div></div>", drawablyCard],
+  ["checkbox", '<span><input type="checkbox" checked></span>', drawablyCheckbox],
+  ["select", "<span><select><option>Pen</option></select></span>", drawablySelect],
+  ["list", "<ul><li>Pen</li></ul>", drawablyList],
+] as const)("a second destroy leaves the replacement %s intact", (_, html, attach) => {
+  document.body.innerHTML = html;
+  const el = document.body.firstElementChild as HTMLElement;
+  const opts = { seed: 1, stroke: "red", state: "success" } as const;
+  const previous = attach(el, opts);
+  previous.destroy();
+  const current = attach(el, opts);
+  const before = el.outerHTML;
+  previous.destroy();
+  expect(el.outerHTML).toBe(before);
+  current.destroy();
+});
+
 describe("drawablyButton", () => {
   it("throws on a null element", () => {
     expect(() => drawablyButton(null as unknown as HTMLElement)).toThrow();
@@ -158,6 +177,15 @@ describe("drawablyButton", () => {
     const { el, sketch } = mountButton({ seed: 1, state: "error" });
     sketch.destroy();
     expect(el.dataset.state).toBeUndefined();
+  });
+
+  it("ignores a late state update from a destroyed button", () => {
+    const { el, sketch } = mountButton();
+    sketch.destroy();
+    const current = drawablyButton(el, { state: "success" });
+    sketch.setState("error");
+    expect(el.dataset.state).toBe("success");
+    current.destroy();
   });
 
   it("destroy removes the svg, classes and listeners", () => {
@@ -719,5 +747,16 @@ describe("drawablySelect sizing and picker", () => {
     expect(select.style.getPropertyValue("--drawably-check")).toBe(mask);
     sketch.destroy();
     expect(select.style.getPropertyValue("--drawably-check")).toBe("");
+  });
+
+  it("ignores a late resketch from a destroyed select", () => {
+    const { wrap, select } = mountSelect();
+    const previous = drawablySelect(wrap, { seed: 1 });
+    previous.destroy();
+    const current = drawablySelect(wrap, { seed: 2 });
+    const mask = select.style.getPropertyValue("--drawably-check");
+    previous.resketch(3);
+    expect(select.style.getPropertyValue("--drawably-check")).toBe(mask);
+    current.destroy();
   });
 });

@@ -1,9 +1,9 @@
 # drawably
 
 Hand-drawn UI controls. Every mount generates a fresh pen sketch from seeded
-randomness, and the stroke boils like an animated doodle. Zero dependencies,
-~9 KB of JS gzipped (React wrappers add under 1 KB) and a 3 KB stylesheet. An
-optional pen font is a separate 31 KB.
+randomness, and the stroke boils like an animated doodle. Zero dependencies.
+Gzipped, the core is ~9 KB, the optional React wrappers ~1.5 KB and the
+stylesheet ~3 KB. The optional pen font is a separate 31 KB.
 
 ![Buttons, checkbox, radio and toggle drawn in a boiling pen stroke](assets/demo.svg)
 
@@ -37,8 +37,11 @@ Each attach call returns a sketch handle:
 const sketch = drawablyButton(el);
 sketch.resketch();     // redraw with a new random seed
 sketch.resketch(42);   // redraw with a specific seed
-sketch.destroy();      // remove the SVG and all listeners
+sketch.destroy();      // remove the SVG, listeners and added classes
 ```
+
+`destroy()` also restores the inline styles the sketch replaced, unless you
+changed them after attaching it.
 
 ## Buttons
 

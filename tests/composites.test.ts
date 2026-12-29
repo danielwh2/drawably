@@ -19,6 +19,23 @@ function mount(html: string) {
 const svgs = (el: Element) => el.querySelectorAll("svg.drawably-svg").length;
 const paths = (el: Element) => [...el.querySelectorAll("path")].map((path) => path.getAttribute("d"));
 
+it.each([
+  ["tabs", drawablyTabs],
+  ["pager", drawablyPager],
+] as const)("a second destroy and late updates leave the replacement %s intact", (_, attach) => {
+  const el = mount(`<div><button>1</button><button>2</button></div>`);
+  const previous = attach(el, { seed: 1 });
+  previous.destroy();
+  const current = attach(el, { seed: 2 });
+  const before = el.outerHTML;
+  previous.destroy();
+  expect(el.outerHTML).toBe(before);
+  if ("setPage" in previous) previous.setPage(1);
+  else previous.setActive(1);
+  expect(el.outerHTML).toBe(before);
+  current.destroy();
+});
+
 describe("drawablyChip", () => {
   it("badges the chip and boxes the checkbox wrapper", () => {
     const el = mount(`<label><span><input type="checkbox" checked /></span> pen</label>`);
@@ -129,6 +146,39 @@ describe("drawablySteps / drawablyKbd / drawablyQuote", () => {
 });
 
 describe("drawablyPager", () => {
+  it("applies the button and variant classes before measuring a page swap", () => {
+    const el = mount(`<nav><button>1</button><button>2</button></nav>`);
+    const page = el.querySelectorAll("button")[1];
+    const pager = drawablyPager(el, { seed: 1 });
+    const styledAtMeasurement: boolean[] = [];
+    // A layout read while the button class is absent restarts the hover transition.
+    Object.defineProperty(page, "offsetWidth", {
+      get() {
+        styledAtMeasurement.push(page.matches(".drawably-host.drawably-button.drawably-button--solid"));
+        return 96;
+      },
+    });
+    pager.setPage(1);
+    expect(styledAtMeasurement.length).toBeGreaterThan(0);
+    expect(styledAtMeasurement).not.toContain(false);
+    pager.destroy();
+  });
+
+  it("replaces server-rendered variants when changing the current page", () => {
+    const el = mount(`<nav>
+      <button class="page drawably-button--solid" aria-current="page">1</button>
+      <button class="page drawably-button--outline">2</button>
+    </nav>`);
+    const pager = drawablyPager(el);
+    const [first, second] = el.querySelectorAll("button");
+    pager.setPage(1);
+    expect(first.matches(".page.drawably-button--outline:not(.drawably-button--solid)")).toBe(true);
+    expect(second.matches(".page.drawably-button--solid:not(.drawably-button--outline)")).toBe(true);
+    expect(first.querySelector(".drawably-blob")).toBeNull();
+    expect(second.querySelector(".drawably-blob")).not.toBeNull();
+    pager.destroy();
+  });
+
   it.each([[-1, "a"], [2, "b"], [0.5, "a"], [NaN, "a"]] as const)(
     "normalises index %s on mount and page change",
     (active, expected) => {

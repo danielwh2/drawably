@@ -12,22 +12,24 @@ import {
   drawablyUnderline,
   type Sketch,
 } from "./controls.js";
+import { SketchLifetime } from "./lifecycle.js";
 import { randomSeed } from "./prng.js";
 
 // composites: several pen strokes on one piece, seeded from one base so a
 // chosen seed reproduces the whole thing, torn down together
 
-function group(el: HTMLElement, cls: string, parts: Sketch[]): Sketch {
+function group(el: HTMLElement, cls: string, parts: Sketch[], life = new SketchLifetime()): Sketch {
   el.classList.add(cls);
   return {
     resketch(s?: number) {
+      if (life.destroyed) return;
       const base = s ?? randomSeed();
       parts.forEach((p, i) => p.resketch(base + i));
     },
-    destroy() {
+    destroy: life.onDestroy(() => {
       for (const p of parts) p.destroy();
       el.classList.remove(cls);
-    },
+    }),
   };
 }
 
@@ -66,7 +68,9 @@ export function drawablyTabs(el: HTMLElement, opts: DrawablyTabsOptions = {}): T
   if (!tabs.length) throw new Error("drawably: tabs needs child elements");
   const base = seeded(opts);
   let line: Sketch | null = null;
+  const life = new SketchLifetime();
   const setActive = (index: number) => {
+    if (life.destroyed) return;
     line?.destroy();
     const tab = tabs[clampIndex(index, tabs.length)];
     for (const t of tabs) t.setAttribute("aria-selected", String(t === tab));
@@ -77,13 +81,14 @@ export function drawablyTabs(el: HTMLElement, opts: DrawablyTabsOptions = {}): T
   return {
     setActive,
     resketch(s?: number) {
+      if (life.destroyed) return;
       base.seed = s ?? randomSeed();
       line?.resketch(base.seed);
     },
-    destroy() {
+    destroy: life.onDestroy(() => {
       line?.destroy();
       el.classList.remove("drawably-tabs");
-    },
+    }),
   };
 }
 
@@ -150,14 +155,18 @@ export function drawablyPager(el: HTMLElement, opts: DrawablyPagerOptions = {}):
   const draw = (i: number) => {
     const button = buttons[i];
     const active = i === current;
+    // The pager owns the variant even when the initial markup already sets one.
+    button.classList.remove("drawably-button--solid", "drawably-button--outline");
     const sketch = drawablyButton(button, { ...base, seed: base.seed + i, variant: active ? "solid" : "outline" });
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
     return sketch;
   };
   const parts = buttons.map((_, i) => draw(i));
-  const pager = group(el, "drawably-pager", parts);
+  const life = new SketchLifetime();
+  const pager = group(el, "drawably-pager", parts, life);
   const setPage = (index: number) => {
+    if (life.destroyed) return;
     const next = clampIndex(index, buttons.length);
     if (next === current) return;
     const prev = current;
@@ -170,6 +179,7 @@ export function drawablyPager(el: HTMLElement, opts: DrawablyPagerOptions = {}):
   return {
     setPage,
     resketch(s?: number) {
+      if (life.destroyed) return;
       base.seed = s ?? randomSeed();
       pager.resketch(base.seed);
     },

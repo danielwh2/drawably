@@ -1,3 +1,4 @@
+import { SketchLifetime } from "./lifecycle.js";
 import { randomSeed } from "./prng.js";
 import {
   type RoughOptions,
@@ -33,6 +34,8 @@ interface Layer {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+// The frame counter in style.css cycles through indices 0, 1 and 2.
+const BOIL_FRAMES = 3;
 const INSET = 3;
 const BUTTON_RADIUS = 8;
 const FIELD_RADIUS = 6;
@@ -90,7 +93,7 @@ function paint(svg: SVGSVGElement, layers: Layer[], boxes: Box[], o: RoughOption
   svg.textContent = "";
   for (const layer of layers) {
     boxes.forEach((box, k) => {
-      const ds = variants((lo) => layer.gen(box.w, box.h, lo), { ...o, seed: o.seed + k }, o.boil ? undefined : 1);
+      const ds = variants((lo) => layer.gen(box.w, box.h, lo), { ...o, seed: o.seed + k }, o.boil ? BOIL_FRAMES : 1);
       ds.forEach((d, i) => {
         const p = document.createElementNS(SVG_NS, "path");
         p.setAttribute("d", d);
@@ -148,8 +151,10 @@ function attachChrome(
   { classes = [], interactive, inline }: { classes?: string[]; interactive?: boolean; inline?: boolean } = {},
 ): Sketch {
   if (!(el instanceof HTMLElement)) throw new Error("drawably: expected an HTMLElement");
+  const life = new SketchLifetime();
   const added = ["drawably-host", ...classes].filter((cls) => !el.classList.contains(cls));
-  el.classList.add("drawably-host");
+  // Measuring an unstyled button during reattachment restarts its hover transition.
+  el.classList.add("drawably-host", ...classes);
   const restoreTheme = applyTheme(el, opts);
 
   const svg = createSvg();
@@ -159,9 +164,9 @@ function attachChrome(
   const draw = () => paint(svg, layers, inline ? lineBoxes(el, svg) : elementBox(el), rough);
   draw();
   const ro = observeResize(draw, el, inline ? blockAncestor(el) : null);
-  el.classList.add(...classes);
 
   const resketch = (s?: number) => {
+    if (life.destroyed) return;
     rough.seed = s ?? randomSeed();
     draw();
   };
@@ -178,14 +183,14 @@ function attachChrome(
 
   return {
     resketch,
-    destroy() {
+    destroy: life.onDestroy(() => {
       ro?.disconnect();
       el.removeEventListener("pointerenter", onPointer);
       el.removeEventListener("pointerdown", onPointer);
       svg.remove();
       el.classList.remove(...added);
       restoreTheme();
-    },
+    }),
   };
 }
 
@@ -228,7 +233,9 @@ export function drawablyButton(el: HTMLElement, opts: DrawablyButtonOptions = {}
   const classes = ["drawably-button", `drawably-button--${variant}`];
   if (opts.tone) classes.push(`drawably-button--${opts.tone}`);
   const sketch = attachChrome(el, layers, opts, { classes, interactive: true });
+  const life = new SketchLifetime();
   const setState = (state: DrawablyButtonState) => {
+    if (life.destroyed) return;
     if (state === "idle") delete el.dataset.state;
     else el.dataset.state = state;
   };
@@ -236,10 +243,10 @@ export function drawablyButton(el: HTMLElement, opts: DrawablyButtonOptions = {}
   return {
     resketch: sketch.resketch,
     setState,
-    destroy() {
+    destroy: life.onDestroy(() => {
       sketch.destroy();
       delete el.dataset.state;
-    },
+    }),
   };
 }
 
@@ -271,15 +278,16 @@ function syncedControl(
   };
   form?.addEventListener("reset", onReset);
   const sketch = attachChrome(el, layers, opts, { classes: [cls], interactive: true });
+  const life = new SketchLifetime();
   return {
     resketch: sketch.resketch,
-    destroy() {
+    destroy: life.onDestroy(() => {
       target.removeEventListener("change", sync);
       form?.removeEventListener("reset", onReset);
       window.clearTimeout(resetTimer);
       sketch.destroy();
       delete el.dataset.checked;
-    },
+    }),
   };
 }
 
@@ -445,20 +453,22 @@ export function drawablySelect(el: HTMLElement, opts: DrawablyOptions = {}): Ske
   const frame = pickerFrame(select, rough);
   const mark = () => overrideStyle(select.style, "--drawably-check", checkMask(rough));
   let restoreMark = mark();
+  const life = new SketchLifetime();
   return {
     resketch(s?: number) {
+      if (life.destroyed) return;
       rough.seed = s ?? randomSeed();
       sketch.resketch(rough.seed);
       frame.draw();
       restoreMark();
       restoreMark = mark();
     },
-    destroy() {
+    destroy: life.onDestroy(() => {
       sketch.destroy();
       frame.destroy();
       restoreWidth?.();
       restoreMark();
-    },
+    }),
   };
 }
 
@@ -504,15 +514,17 @@ export function drawablyList(el: HTMLElement, opts: DrawablyListOptions = {}): S
     return attachChrome(li, [layer], { ...opts, seed: seed + i });
   });
   el.classList.add("drawably-list");
+  const life = new SketchLifetime();
   return {
     resketch(s?: number) {
+      if (life.destroyed) return;
       const base = s ?? randomSeed();
       sketches.forEach((sk, i) => sk.resketch(base + i));
     },
-    destroy() {
+    destroy: life.onDestroy(() => {
       for (const sk of sketches) sk.destroy();
       el.classList.remove("drawably-list");
-    },
+    }),
   };
 }
 
@@ -615,15 +627,17 @@ export function drawablyArrow(from: HTMLElement, to: HTMLElement, opts: Drawably
   const ro = observeResize(draw, from, to);
   addEventListener("resize", draw);
 
+  const life = new SketchLifetime();
   return {
     resketch(s?: number) {
+      if (life.destroyed) return;
       rough.seed = s ?? randomSeed();
       draw();
     },
-    destroy() {
+    destroy: life.onDestroy(() => {
       ro?.disconnect();
       removeEventListener("resize", draw);
       svg.remove();
-    },
+    }),
   };
 }
