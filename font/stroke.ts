@@ -3,7 +3,7 @@
 // off-curve: TrueType then draws the quadratic through the midpoints, which
 // is the same smoothing toPath applies to the on-screen strokes.
 
-import type { Pt } from "../dist/rough.js";
+import type { Pt } from "../src/rough.js";
 import type { Point } from "./ttf.ts";
 
 const CAP_SEGMENTS = 4;
@@ -84,7 +84,7 @@ export function strokeOutline(pts: Pt[], pen: number): Point[][] {
   const n = pts.length;
   const tEnd = unit(pts[n - 1][0] - pts[n - 2][0], pts[n - 1][1] - pts[n - 2][1]);
   const tStart = unit(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
-  const ring = [...left, ...cap(pts[n - 1], tEnd, r).map(([x, y]): Pt => [x, y]), ...right.reverse(), ...cap(pts[0], tStart, r).map(([x, y]): Pt => [x, y])];
+  const ring = [...left, ...cap(pts[n - 1], tEnd, r), ...right.reverse(), ...cap(pts[0], tStart, r)];
   return [off(clockwise(ring))];
 }
 

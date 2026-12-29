@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ringOutline, strokeOutline } from "../font/stroke.js";
-import type { Pt } from "../dist/rough.js";
+import type { Pt } from "../src/rough.js";
 
 const area = (pts: { x: number; y: number }[]) =>
   pts.reduce((a, p, i) => {

@@ -34,12 +34,37 @@ interface Layer {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const INSET = 3;
+const BUTTON_RADIUS = 8;
+const FIELD_RADIUS = 6;
+const CHECKBOX_RADIUS = 5;
+const FOCUS_RADIUS_INCREASE = 2;
+const FALLBACK_WIDTH = 120;
+const FALLBACK_HEIGHT = 36;
 
-function applyTheme(el: HTMLElement | SVGElement, opts: DrawablyOptions) {
-  if (opts.stroke) el.style.setProperty("--drawably-stroke", opts.stroke);
-  if (opts.fill) el.style.setProperty("--drawably-fill", opts.fill);
-  if (opts.paper) el.style.setProperty("--drawably-paper", opts.paper);
-  if (opts.width !== undefined) el.style.setProperty("--drawably-width", String(opts.width));
+function roughOptions(opts: DrawablyOptions): RoughOptions {
+  return { seed: opts.seed ?? randomSeed(), roughness: opts.roughness ?? 1, boil: opts.boil ?? 0.3 };
+}
+
+function overrideStyle(style: CSSStyleDeclaration, name: string, value: string) {
+  const previous = style.getPropertyValue(name);
+  const priority = style.getPropertyPriority(name);
+  style.setProperty(name, value);
+  const applied = style.getPropertyValue(name);
+  return () => {
+    // A consumer may have replaced the override since it was applied.
+    if (style.getPropertyValue(name) === applied && !style.getPropertyPriority(name)) {
+      style.setProperty(name, previous, priority);
+    }
+  };
+}
+
+function applyTheme({ style }: HTMLElement | SVGElement, opts: DrawablyOptions) {
+  const restore: (() => void)[] = [];
+  if (opts.stroke) restore.push(overrideStyle(style, "--drawably-stroke", opts.stroke));
+  if (opts.fill) restore.push(overrideStyle(style, "--drawably-fill", opts.fill));
+  if (opts.paper) restore.push(overrideStyle(style, "--drawably-paper", opts.paper));
+  if (opts.width !== undefined) restore.push(overrideStyle(style, "--drawably-width", String(opts.width)));
+  return () => restore.forEach((undo) => undo());
 }
 
 function createSvg(): SVGSVGElement {
@@ -65,7 +90,7 @@ function paint(svg: SVGSVGElement, layers: Layer[], boxes: Box[], o: RoughOption
   svg.textContent = "";
   for (const layer of layers) {
     boxes.forEach((box, k) => {
-      const ds = variants((lo) => layer.gen(box.w, box.h, lo), { ...o, seed: o.seed + k }, o.boil ? 3 : 1);
+      const ds = variants((lo) => layer.gen(box.w, box.h, lo), { ...o, seed: o.seed + k }, o.boil ? undefined : 1);
       ds.forEach((d, i) => {
         const p = document.createElementNS(SVG_NS, "path");
         p.setAttribute("d", d);
@@ -80,7 +105,7 @@ function paint(svg: SVGSVGElement, layers: Layer[], boxes: Box[], o: RoughOption
 }
 
 function elementBox(el: HTMLElement): Box[] {
-  return [{ x: 0, y: 0, w: el.offsetWidth || 120, h: el.offsetHeight || 36 }];
+  return [{ x: 0, y: 0, w: el.offsetWidth || FALLBACK_WIDTH, h: el.offsetHeight || FALLBACK_HEIGHT }];
 }
 
 // an inline element that wraps is several boxes; its absolutely positioned
@@ -109,46 +134,44 @@ function blockAncestor(el: HTMLElement): Element | null {
   return p;
 }
 
-function reducedMotion(): boolean {
-  return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+function observeResize(draw: () => void, ...targets: (Element | null)[]) {
+  if (typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(draw);
+  for (const target of targets) if (target) observer.observe(target);
+  return observer;
 }
 
 function attachChrome(
   el: HTMLElement,
   layers: Layer[],
   opts: DrawablyOptions,
-  interactive: boolean,
-  inline = false,
+  { classes = [], interactive, inline }: { classes?: string[]; interactive?: boolean; inline?: boolean } = {},
 ): Sketch {
   if (!(el instanceof HTMLElement)) throw new Error("drawably: expected an HTMLElement");
+  const added = ["drawably-host", ...classes].filter((cls) => !el.classList.contains(cls));
   el.classList.add("drawably-host");
-  applyTheme(el, opts);
+  const restoreTheme = applyTheme(el, opts);
 
   const svg = createSvg();
   el.prepend(svg);
 
-  const roughness = opts.roughness ?? 1;
-  const boil = opts.boil ?? 0.3;
-  let seed = opts.seed ?? randomSeed();
-
-  const draw = () =>
-    paint(svg, layers, inline ? lineBoxes(el, svg) : elementBox(el), { seed, roughness, boil });
+  const rough = roughOptions(opts);
+  const draw = () => paint(svg, layers, inline ? lineBoxes(el, svg) : elementBox(el), rough);
   draw();
-
-  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => draw()) : null;
-  ro?.observe(el);
-  if (inline) {
-    const block = blockAncestor(el);
-    if (block) ro?.observe(block);
-  }
+  const ro = observeResize(draw, el, inline ? blockAncestor(el) : null);
+  el.classList.add(...classes);
 
   const resketch = (s?: number) => {
-    seed = s ?? randomSeed();
+    rough.seed = s ?? randomSeed();
     draw();
   };
 
-  const onPointer = () => resketch();
-  if (interactive && !reducedMotion()) {
+  const reducedMotion =
+    interactive && typeof matchMedia !== "undefined" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const onPointer = () => {
+    if (!reducedMotion?.matches) resketch();
+  };
+  if (interactive) {
     el.addEventListener("pointerenter", onPointer);
     el.addEventListener("pointerdown", onPointer);
   }
@@ -160,7 +183,8 @@ function attachChrome(
       el.removeEventListener("pointerenter", onPointer);
       el.removeEventListener("pointerdown", onPointer);
       svg.remove();
-      el.classList.remove("drawably-host");
+      el.classList.remove(...added);
+      restoreTheme();
     },
   };
 }
@@ -174,6 +198,13 @@ const focusRect =
   (r: number): Layer["gen"] =>
   (w, h, o) =>
     roughRoundedRect(-1, -1, w + 2, h + 2, r, o);
+
+function scribbleLayer(inset: number): Layer {
+  return {
+    className: "drawably-scribble",
+    gen: (w, h, o) => scribbleFill(inset, inset, w - 2 * inset, h - 2 * inset, o),
+  };
+}
 
 export type DrawablyButtonState = "idle" | "loading" | "error" | "success";
 
@@ -190,17 +221,13 @@ export interface ButtonSketch extends Sketch {
 export function drawablyButton(el: HTMLElement, opts: DrawablyButtonOptions = {}): ButtonSketch {
   const variant = opts.variant ?? "outline";
   const layers: Layer[] = [];
-  if (variant === "solid") layers.push({ className: "drawably-blob", gen: outlineRect(8) });
-  if (variant === "scribble")
-    layers.push({
-      className: "drawably-scribble",
-      gen: (w, h, o) => scribbleFill(INSET + 2, INSET + 2, w - 2 * INSET - 4, h - 2 * INSET - 4, o),
-    });
-  layers.push({ className: "drawably-outline", gen: outlineRect(8) });
-  layers.push({ className: "drawably-focus", gen: focusRect(10) });
-  const sketch = attachChrome(el, layers, opts, true);
-  el.classList.add("drawably-button", `drawably-button--${variant}`);
-  if (opts.tone) el.classList.add(`drawably-button--${opts.tone}`);
+  if (variant === "solid") layers.push({ className: "drawably-blob", gen: outlineRect(BUTTON_RADIUS) });
+  if (variant === "scribble") layers.push(scribbleLayer(INSET + 2));
+  layers.push({ className: "drawably-outline", gen: outlineRect(BUTTON_RADIUS) });
+  layers.push({ className: "drawably-focus", gen: focusRect(BUTTON_RADIUS + FOCUS_RADIUS_INCREASE) });
+  const classes = ["drawably-button", `drawably-button--${variant}`];
+  if (opts.tone) classes.push(`drawably-button--${opts.tone}`);
+  const sketch = attachChrome(el, layers, opts, { classes, interactive: true });
   const setState = (state: DrawablyButtonState) => {
     if (state === "idle") delete el.dataset.state;
     else el.dataset.state = state;
@@ -217,9 +244,7 @@ export function drawablyButton(el: HTMLElement, opts: DrawablyButtonOptions = {}
 }
 
 export function drawablyCard(el: HTMLElement, opts: DrawablyOptions = {}): Sketch {
-  const sketch = attachChrome(el, [{ className: "drawably-outline", gen: outlineRect(10) }], opts, false);
-  el.classList.add("drawably-card");
-  return sketch;
+  return attachChrome(el, [{ className: "drawably-outline", gen: outlineRect(10) }], opts, { classes: ["drawably-card"] });
 }
 
 function syncedControl(
@@ -231,23 +256,28 @@ function syncedControl(
 ): Sketch {
   const input = el?.querySelector?.<HTMLInputElement>(`input[type="${type}"]`);
   if (!input) throw new Error(`drawably: ${cls} wrapper needs an <input type="${type}">`);
-  const sync = () => {
-    if (input.checked) el.dataset.checked = "";
-    else delete el.dataset.checked;
-  };
+  const sync = () => el.toggleAttribute("data-checked", input.checked);
   sync();
   // ponytail: a radio unchecks silently when a sibling is picked — one document
   // listener re-reads state on any change instead of tracking the group
   const target = type === "radio" ? document : input;
   target.addEventListener("change", sync);
-  const sketch = attachChrome(el, layers, opts, true);
-  el.classList.add(cls);
+  // Reset applies the defaults after the event and fires no change event.
+  const form = input.form;
+  let resetTimer: number | undefined;
+  const onReset = () => {
+    window.clearTimeout(resetTimer);
+    resetTimer = window.setTimeout(sync);
+  };
+  form?.addEventListener("reset", onReset);
+  const sketch = attachChrome(el, layers, opts, { classes: [cls], interactive: true });
   return {
     resketch: sketch.resketch,
     destroy() {
       target.removeEventListener("change", sync);
+      form?.removeEventListener("reset", onReset);
+      window.clearTimeout(resetTimer);
       sketch.destroy();
-      el.classList.remove(cls);
       delete el.dataset.checked;
     },
   };
@@ -258,13 +288,13 @@ export function drawablyCheckbox(el: HTMLElement, opts: DrawablyOptions = {}): S
     el,
     "checkbox",
     [
-      { className: "drawably-outline", gen: outlineRect(5) },
+      { className: "drawably-outline", gen: outlineRect(CHECKBOX_RADIUS) },
       {
         className: "drawably-check",
         pathLength: true,
         gen: (w, h, o) => roughCheckmark(w * 0.24, h * 0.2, w * 0.52, h * 0.5, o),
       },
-      { className: "drawably-focus", gen: focusRect(7) },
+      { className: "drawably-focus", gen: focusRect(CHECKBOX_RADIUS + FOCUS_RADIUS_INCREASE) },
     ],
     opts,
     "drawably-checkbox",
@@ -312,24 +342,25 @@ export function drawablyToggle(el: HTMLElement, opts: DrawablyOptions = {}): Ske
 }
 
 export function drawablyDivider(el: HTMLElement, opts: DrawablyOptions = {}): Sketch {
-  const sketch = attachChrome(
+  return attachChrome(
     el,
     [{ className: "drawably-outline", gen: (w, h, o) => roughLine(INSET, h / 2, w - INSET, h / 2, o) }],
     opts,
-    false,
+    { classes: ["drawably-divider"] },
   );
-  el.classList.add("drawably-divider");
-  return sketch;
 }
 
 function fieldBox(el: HTMLElement, field: string, cls: string, extra: Layer[], opts: DrawablyOptions): Sketch {
   if (!el?.querySelector?.(field)) throw new Error(`drawably: ${cls} wrapper needs a <${field}>`);
-  return decoration(
+  return attachChrome(
     el,
-    cls,
-    [{ className: "drawably-outline", gen: outlineRect(6) }, ...extra, { className: "drawably-focus", gen: focusRect(8) }],
+    [
+      { className: "drawably-outline", gen: outlineRect(FIELD_RADIUS) },
+      ...extra,
+      { className: "drawably-focus", gen: focusRect(FIELD_RADIUS + FOCUS_RADIUS_INCREASE) },
+    ],
     opts,
-    false,
+    { classes: [cls], inline: true },
   );
 }
 
@@ -356,26 +387,23 @@ function reserveWidestOption(select: HTMLSelectElement) {
   ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
   const widest = Math.max(0, ...[...select.options].map((o) => ctx.measureText(o.text).width));
   const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-  select.style.minWidth = `${Math.ceil(widest + pad)}px`;
+  return overrideStyle(select.style, "min-width", `${Math.ceil(widest + pad)}px`);
 }
-
-const PICKER_RADIUS = 6;
 
 // Chromium's base-select renders the select's children inside the picker, so
 // a real SVG can sit in there like any other chrome. It has no size until the
 // picker opens; the observer draws it at the size it gets. Other engines keep
 // the OS popup and ignore the element.
-function pickerFrame(select: HTMLSelectElement, o: () => RoughOptions) {
+function pickerFrame(select: HTMLSelectElement, rough: RoughOptions) {
   const frame = createSvg();
   frame.classList.add("drawably-picker");
   select.append(frame);
   const draw = () => {
     const w = frame.clientWidth;
     const h = frame.clientHeight;
-    if (w && h) paint(frame, [{ className: "drawably-outline", gen: outlineRect(PICKER_RADIUS) }], [{ x: 0, y: 0, w, h }], o());
+    if (w && h) paint(frame, [{ className: "drawably-outline", gen: outlineRect(FIELD_RADIUS) }], [{ x: 0, y: 0, w, h }], rough);
   };
-  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(draw) : null;
-  ro?.observe(frame);
+  const ro = observeResize(draw, frame);
   return {
     draw,
     destroy() {
@@ -393,7 +421,7 @@ const CHECK_INSET = 2;
 function checkMask(o: RoughOptions): string {
   const side = CHECK_BOX - CHECK_INSET * 2;
   const d = roughCheckmark(CHECK_INSET, CHECK_INSET, side, side, o);
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${CHECK_BOX} ${CHECK_BOX}'><path d='${d}' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>`;
+  const svg = `<svg xmlns='${SVG_NS}' viewBox='0 0 ${CHECK_BOX} ${CHECK_BOX}'><path d='${d}' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
@@ -410,27 +438,26 @@ export function drawablySelect(el: HTMLElement, opts: DrawablyOptions = {}): Ske
       );
     },
   };
-  let seed = opts.seed ?? randomSeed();
-  const sketch = fieldBox(el, "select", "drawably-select", [chevron], { ...opts, seed });
+  const rough = roughOptions(opts);
+  const sketch = fieldBox(el, "select", "drawably-select", [chevron], { ...opts, ...rough });
   const select = el.querySelector("select")!;
-  const roughness = opts.roughness ?? 1;
-  const boil = opts.boil ?? 0.3;
-  reserveWidestOption(select);
-  const frame = pickerFrame(select, () => ({ seed, roughness, boil }));
-  const mark = () => select.style.setProperty("--drawably-check", checkMask({ seed, roughness }));
-  mark();
+  const restoreWidth = reserveWidestOption(select);
+  const frame = pickerFrame(select, rough);
+  const mark = () => overrideStyle(select.style, "--drawably-check", checkMask(rough));
+  let restoreMark = mark();
   return {
     resketch(s?: number) {
-      seed = s ?? randomSeed();
-      sketch.resketch(seed);
+      rough.seed = s ?? randomSeed();
+      sketch.resketch(rough.seed);
       frame.draw();
-      mark();
+      restoreMark();
+      restoreMark = mark();
     },
     destroy() {
       sketch.destroy();
       frame.destroy();
-      select.style.removeProperty("min-width");
-      select.style.removeProperty("--drawably-check");
+      restoreWidth?.();
+      restoreMark();
     },
   };
 }
@@ -442,21 +469,9 @@ export interface DrawablyBadgeOptions extends DrawablyOptions {
 export function drawablyBadge(el: HTMLElement, opts: DrawablyBadgeOptions = {}): Sketch {
   const variant = opts.variant ?? "outline";
   const layers: Layer[] = [];
-  if (variant === "scribble")
-    layers.push({
-      className: "drawably-scribble",
-      gen: (w, h, o) => scribbleFill(INSET + 1, INSET + 1, w - 2 * INSET - 2, h - 2 * INSET - 2, o),
-    });
+  if (variant === "scribble") layers.push(scribbleLayer(INSET + 1));
   layers.push({ className: "drawably-outline", gen: outlineRect(2) });
-  const sketch = decoration(el, "drawably-badge", layers, opts, false);
-  el.classList.add(`drawably-badge--${variant}`);
-  return {
-    resketch: sketch.resketch,
-    destroy() {
-      sketch.destroy();
-      el.classList.remove(`drawably-badge--${variant}`);
-    },
-  };
+  return attachChrome(el, layers, opts, { classes: ["drawably-badge", `drawably-badge--${variant}`], inline: true });
 }
 
 export interface DrawablyListOptions extends DrawablyOptions {
@@ -477,18 +492,16 @@ export function drawablyList(el: HTMLElement, opts: DrawablyListOptions = {}): S
   const seed = opts.seed ?? randomSeed();
   const items = [...el.querySelectorAll<HTMLLIElement>(":scope > li")];
   const sketches = items.map((li, i) => {
-    const line = () => parseFloat(getComputedStyle(li).lineHeight) || MARKER_LINE;
-    const layer: Layer =
-      marker === "check"
-        ? {
-            className: "drawably-marker",
-            gen: (_w, _h, o) => roughCheckmark(MARKER_LEFT, line() / 2 - MARKER_W / 2, MARKER_W, MARKER_W, o),
-          }
-        : {
-            className: "drawably-marker",
-            gen: (_w, _h, o) => roughLine(MARKER_LEFT, line() / 2, MARKER_LEFT + MARKER_W, line() / 2, o),
-          };
-    return attachChrome(li, [layer], { ...opts, seed: seed + i }, false);
+    const layer: Layer = {
+      className: "drawably-marker",
+      gen: (_w, _h, o) => {
+        const y = (parseFloat(getComputedStyle(li).lineHeight) || MARKER_LINE) / 2;
+        return marker === "check"
+          ? roughCheckmark(MARKER_LEFT, y - MARKER_W / 2, MARKER_W, MARKER_W, o)
+          : roughLine(MARKER_LEFT, y, MARKER_LEFT + MARKER_W, y, o);
+      },
+    };
+    return attachChrome(li, [layer], { ...opts, seed: seed + i });
   });
   el.classList.add("drawably-list");
   return {
@@ -503,24 +516,6 @@ export function drawablyList(el: HTMLElement, opts: DrawablyListOptions = {}): S
   };
 }
 
-function decoration(
-  el: HTMLElement,
-  cls: string,
-  layers: Layer[],
-  opts: DrawablyOptions,
-  interactive: boolean,
-): Sketch {
-  const sketch = attachChrome(el, layers, opts, interactive, true);
-  el.classList.add(cls);
-  return {
-    resketch: sketch.resketch,
-    destroy() {
-      sketch.destroy();
-      el.classList.remove(cls);
-    },
-  };
-}
-
 // underline sits just under the text box; circle overshoots it the way a hand
 // loops around a word rather than tracing its edges (tuned on 16–48px Inter)
 const UNDERLINE_GAP = 2;
@@ -529,29 +524,26 @@ const CIRCLE_PAD_Y = 1.4;
 const CIRCLE_PAD = 4;
 
 export function drawablyUnderline(el: HTMLElement, opts: DrawablyOptions = {}): Sketch {
-  return decoration(
+  return attachChrome(
     el,
-    "drawably-underline",
     [{ className: "drawably-outline", gen: (w, h, o) => roughLine(0, h + UNDERLINE_GAP, w, h + UNDERLINE_GAP, o) }],
     opts,
-    true,
+    { classes: ["drawably-underline"], inline: true, interactive: true },
   );
 }
 
 export function drawablyHighlight(el: HTMLElement, opts: DrawablyOptions = {}): Sketch {
-  return decoration(
+  return attachChrome(
     el,
-    "drawably-highlight",
     [{ className: "drawably-wash", gen: (w, h, o) => scribbleFill(0, 0, w, h, o) }],
     opts,
-    false,
+    { classes: ["drawably-highlight"], inline: true },
   );
 }
 
 export function drawablyCircle(el: HTMLElement, opts: DrawablyOptions = {}): Sketch {
-  return decoration(
+  return attachChrome(
     el,
-    "drawably-circle",
     [
       {
         className: "drawably-outline",
@@ -560,7 +552,7 @@ export function drawablyCircle(el: HTMLElement, opts: DrawablyOptions = {}): Ske
       },
     ],
     opts,
-    true,
+    { classes: ["drawably-circle"], inline: true, interactive: true },
   );
 }
 
@@ -579,9 +571,7 @@ export function drawablyArrow(from: HTMLElement, to: HTMLElement, opts: Drawably
   applyTheme(svg, opts);
   document.body.append(svg);
 
-  const roughness = opts.roughness ?? 1;
-  const boil = opts.boil ?? 0.3;
-  let seed = opts.seed ?? randomSeed();
+  const rough = roughOptions(opts);
 
   function draw() {
     const a = from.getBoundingClientRect();
@@ -617,19 +607,17 @@ export function drawablyArrow(from: HTMLElement, to: HTMLElement, opts: Drawably
       svg,
       [{ className: "drawably-outline", gen: (_w, _h, o) => roughArrow(x1, y1, x2, y2, o) }],
       [{ x: 0, y: 0, w, h }],
-      { seed, roughness, boil },
+      rough,
     );
   }
   draw();
 
-  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => draw()) : null;
-  ro?.observe(from);
-  ro?.observe(to);
+  const ro = observeResize(draw, from, to);
   addEventListener("resize", draw);
 
   return {
     resketch(s?: number) {
-      seed = s ?? randomSeed();
+      rough.seed = s ?? randomSeed();
       draw();
     },
     destroy() {

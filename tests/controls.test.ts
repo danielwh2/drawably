@@ -1,11 +1,28 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { drawablyButton, drawablyCard } from "../src/controls.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type DrawablyButtonOptions,
+  drawablyArrow,
+  drawablyBadge,
+  drawablyButton,
+  drawablyCard,
+  drawablyCheckbox,
+  drawablyCircle,
+  drawablyDivider,
+  drawablyHighlight,
+  drawablyInput,
+  drawablyList,
+  drawablyRadio,
+  drawablySelect,
+  drawablyTextarea,
+  drawablyToggle,
+  drawablyUnderline,
+} from "../src/controls.js";
 
 beforeEach(() => {
   document.body.innerHTML = "";
 });
 
-function mountButton(opts = {}) {
+function mountButton(opts: DrawablyButtonOptions = {}) {
   const el = document.createElement("button");
   el.textContent = "Done";
   document.body.append(el);
@@ -21,7 +38,7 @@ describe("drawablyButton", () => {
     const { el } = mountButton({ seed: 1 });
     const svg = el.querySelector("svg.drawably-svg");
     expect(svg?.getAttribute("aria-hidden")).toBe("true");
-    const paths = el.querySelectorAll("path.drawably-boil.drawably-outline");
+    const paths = el.querySelectorAll<SVGPathElement>("path.drawably-boil.drawably-outline");
     expect(paths).toHaveLength(3);
     expect(paths[0].dataset.i).toBe("0");
     expect(paths[2].dataset.i).toBe("2");
@@ -92,6 +109,35 @@ describe("drawablyButton", () => {
     expect(d()).not.toBe(d2);
   });
 
+  it("follows reduced motion changes for pointer redraws but still allows resketch", () => {
+    let reduce = true;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return reduce && query === "(prefers-reduced-motion: reduce)";
+      },
+    }));
+    try {
+      const { el, sketch } = mountButton({ seed: 1 });
+      const path = el.querySelector("path");
+      el.dispatchEvent(new Event("pointerenter"));
+      el.dispatchEvent(new Event("pointerdown"));
+      expect(el.querySelector("path")).toBe(path);
+      sketch.resketch(2);
+      expect(el.querySelector("path")?.getAttribute("d")).not.toBe(path?.getAttribute("d"));
+      const manual = el.querySelector("path");
+      reduce = false;
+      el.dispatchEvent(new Event("pointerenter"));
+      expect(el.querySelector("path")).not.toBe(manual);
+      const hover = el.querySelector("path");
+      reduce = true;
+      el.dispatchEvent(new Event("pointerdown"));
+      expect(el.querySelector("path")).toBe(hover);
+      sketch.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("tone adds a tone class", () => {
     const { el } = mountButton({ seed: 1, tone: "neutral" });
     expect(el.classList.contains("drawably-button--neutral")).toBe(true);
@@ -115,12 +161,30 @@ describe("drawablyButton", () => {
   });
 
   it("destroy removes the svg, classes and listeners", () => {
-    const { el, sketch } = mountButton({ seed: 1 });
+    const { el, sketch } = mountButton({ seed: 1, variant: "solid", tone: "danger" });
+    el.classList.add("save");
+    const svg = el.querySelector("svg")!;
+    const path = svg.firstElementChild;
     sketch.destroy();
     expect(el.querySelector("svg")).toBeNull();
-    expect(el.classList.contains("drawably-host")).toBe(false);
+    expect(el.className).toBe("save");
     el.dispatchEvent(new Event("pointerenter"));
-    expect(el.querySelector("svg")).toBeNull();
+    el.dispatchEvent(new Event("pointerdown"));
+    expect(svg.firstElementChild).toBe(path);
+  });
+
+  it("restores inline theme overrides without undoing later consumer edits", () => {
+    const el = document.createElement("button");
+    el.style.setProperty("--drawably-paper", "white", "important");
+    const sketch = drawablyButton(el, { paper: "gray", stroke: "blue", width: 0 });
+    expect(el.style.getPropertyValue("--drawably-paper")).toBe("gray");
+    expect(el.style.getPropertyValue("--drawably-width")).toBe("0");
+    el.style.setProperty("--drawably-stroke", "green");
+    sketch.destroy();
+    expect(el.style.getPropertyValue("--drawably-paper")).toBe("white");
+    expect(el.style.getPropertyPriority("--drawably-paper")).toBe("important");
+    expect(el.style.getPropertyValue("--drawably-width")).toBe("");
+    expect(el.style.getPropertyValue("--drawably-stroke")).toBe("green");
   });
 });
 
@@ -128,15 +192,15 @@ describe("drawablyCard", () => {
   it("draws a single outline layer and ignores pointer events", () => {
     const el = document.createElement("div");
     document.body.append(el);
-    drawablyCard(el, { seed: 1 });
+    const sketch = drawablyCard(el, { seed: 1 });
     expect(el.querySelectorAll("path")).toHaveLength(3);
     const d1 = el.querySelector("path")?.getAttribute("d");
     el.dispatchEvent(new Event("pointerenter"));
     expect(el.querySelector("path")?.getAttribute("d")).toBe(d1);
+    sketch.destroy();
+    expect(el.className).toBe("");
   });
 });
-
-import { drawablyCheckbox, drawablyDivider, drawablyInput, drawablyRadio, drawablyToggle } from "../src/controls.js";
 
 describe("drawablyCheckbox", () => {
   function mountCheckbox(checked = false) {
@@ -195,6 +259,36 @@ describe("drawablyCheckbox", () => {
   });
 });
 
+it("syncs checked controls after a form reset unless destroyed first", () => {
+  vi.useFakeTimers();
+  try {
+    document.body.innerHTML = `<form>
+      <span><input type="checkbox" checked></span>
+      <span><input type="radio" checked></span>
+      <span><input type="checkbox" checked></span>
+    </form>`;
+    const form = document.querySelector("form")!;
+    const wrappers = [...form.querySelectorAll("span")];
+    const sketches = [drawablyCheckbox, drawablyRadio, drawablyToggle].map((attach, i) => attach(wrappers[i]));
+    for (const input of form.querySelectorAll("input")) {
+      input.checked = false;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    expect(form.querySelector("[data-checked]")).toBeNull();
+    form.reset();
+    sketches[2].destroy();
+    vi.runAllTimers();
+    expect(wrappers.map((el) => el.hasAttribute("data-checked"))).toEqual([true, true, false]);
+    sketches[0].destroy();
+    sketches[1].destroy();
+    form.reset();
+    vi.runAllTimers();
+    expect(form.querySelector("[data-checked]")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("drawablyRadio", () => {
   function mountRadio(name = "g") {
     const wrap = document.createElement("span");
@@ -213,11 +307,12 @@ describe("drawablyRadio", () => {
   });
 
   it("draws circle outline, dot and focus layers", () => {
-    const { wrap } = mountRadio();
+    const { wrap, sketch } = mountRadio();
     expect(wrap.classList.contains("drawably-radio")).toBe(true);
     expect(wrap.querySelectorAll("path.drawably-outline")).toHaveLength(3);
     expect(wrap.querySelectorAll("path.drawably-dot")).toHaveLength(3);
     expect(wrap.querySelectorAll("path.drawably-focus")).toHaveLength(3);
+    sketch.destroy();
   });
 
   it("syncs data-checked across a group via document change events", () => {
@@ -230,6 +325,8 @@ describe("drawablyRadio", () => {
     b.input.dispatchEvent(new Event("change", { bubbles: true }));
     expect(a.wrap.hasAttribute("data-checked")).toBe(false);
     expect(b.wrap.hasAttribute("data-checked")).toBe(true);
+    a.sketch.destroy();
+    b.sketch.destroy();
   });
 
   it("destroy detaches the document listener", () => {
@@ -275,9 +372,11 @@ describe("drawablyDivider", () => {
   it("draws a single line layer", () => {
     const el = document.createElement("hr");
     document.body.append(el);
-    drawablyDivider(el, { seed: 1 });
+    const sketch = drawablyDivider(el, { seed: 1 });
     expect(el.classList.contains("drawably-divider")).toBe(true);
     expect(el.querySelectorAll("path.drawably-boil.drawably-outline")).toHaveLength(3);
+    sketch.destroy();
+    expect(el.className).toBe("");
   });
 });
 
@@ -295,8 +394,6 @@ describe("drawablyInput", () => {
     expect(wrap.querySelectorAll("path.drawably-focus")).toHaveLength(3);
   });
 });
-
-import { drawablyCircle, drawablyHighlight, drawablyUnderline } from "../src/controls.js";
 
 function mountWord() {
   const el = document.createElement("span");
@@ -346,6 +443,22 @@ describe("inline decorations", () => {
     expect(washes[3].getAttribute("transform")).toBe("translate(0 24)");
   });
 
+  it("observes a wrapped highlight and its block only until destroy", () => {
+    const el = mountWord();
+    const observe = vi.spyOn(ResizeObserver.prototype, "observe");
+    const disconnect = vi.spyOn(ResizeObserver.prototype, "disconnect");
+    try {
+      const sketch = drawablyHighlight(el);
+      expect(observe).toHaveBeenCalledWith(el);
+      expect(observe).toHaveBeenCalledWith(el.parentElement);
+      sketch.destroy();
+      expect(disconnect.mock.contexts).toContain(observe.mock.contexts[0]);
+    } finally {
+      observe.mockRestore();
+      disconnect.mockRestore();
+    }
+  });
+
   it("circle draws a closed ellipse layer and re-sketches on hover", () => {
     expect(() => drawablyCircle(null as unknown as HTMLElement)).toThrow();
     const el = mountWord();
@@ -377,8 +490,6 @@ describe("inline decorations", () => {
   });
 });
 
-import { drawablyArrow } from "../src/controls.js";
-
 describe("drawablyArrow", () => {
   function anchors() {
     const from = mountWord();
@@ -394,11 +505,12 @@ describe("drawablyArrow", () => {
 
   it("appends a body-level svg with a boiling arrow layer", () => {
     const { from, to } = anchors();
-    drawablyArrow(from, to, { seed: 1 });
+    const sketch = drawablyArrow(from, to, { seed: 1 });
     const svg = document.body.querySelector(":scope > svg.drawably-svg.drawably-arrow");
     expect(svg?.getAttribute("aria-hidden")).toBe("true");
     expect(svg?.querySelectorAll("path.drawably-boil.drawably-outline")).toHaveLength(3);
     expect(from.querySelector("svg")).toBeNull();
+    sketch.destroy();
   });
 
   it("is deterministic per seed and resketch changes it", () => {
@@ -410,17 +522,27 @@ describe("drawablyArrow", () => {
     expect(d()).not.toBe(d1);
     a.resketch(3);
     expect(d()).toBe(d1);
+    a.destroy();
   });
 
-  it("destroy removes the svg", () => {
+  it("tracks both anchors on resize until destroy removes the svg and listener", () => {
     const { from, to } = anchors();
+    from.getBoundingClientRect = () => new DOMRect(10, 20, 30, 20);
+    let x = 140;
+    to.getBoundingClientRect = () => new DOMRect(x, 20, 20, 20);
     const a = drawablyArrow(from, to, { seed: 1 });
+    const svg = document.body.querySelector("svg.drawably-arrow")!;
+    expect(svg.getAttribute("viewBox")).toBe("0 0 150 20");
+    x = 200;
+    window.dispatchEvent(new Event("resize"));
+    expect(svg.getAttribute("viewBox")).toBe("0 0 210 20");
     a.destroy();
     expect(document.body.querySelector("svg.drawably-arrow")).toBeNull();
+    x = 300;
+    window.dispatchEvent(new Event("resize"));
+    expect(svg.getAttribute("viewBox")).toBe("0 0 210 20");
   });
 });
-
-import { drawablyBadge, drawablyList, drawablySelect, drawablyTextarea } from "../src/controls.js";
 
 function wrapWith(tag: string) {
   const wrap = document.createElement("span");
@@ -563,8 +685,11 @@ describe("drawablySelect sizing and picker", () => {
     })) as unknown as typeof orig;
     try {
       const { select } = mountSelect();
-      drawablySelect(select.parentElement!, { seed: 1 });
+      select.style.minWidth = "24px";
+      const sketch = drawablySelect(select.parentElement!, { seed: 1 });
       expect(select.style.minWidth).toBe("42px");
+      sketch.destroy();
+      expect(select.style.minWidth).toBe("24px");
     } finally {
       HTMLCanvasElement.prototype.getContext = orig;
     }
@@ -588,6 +713,10 @@ describe("drawablySelect sizing and picker", () => {
     const { select: other } = mountSelect();
     drawablySelect(other.parentElement!, { seed: 1 });
     expect(other.style.getPropertyValue("--drawably-check")).toBe(mask);
+    sketch.resketch(2);
+    expect(select.style.getPropertyValue("--drawably-check")).not.toBe(mask);
+    sketch.resketch(1);
+    expect(select.style.getPropertyValue("--drawably-check")).toBe(mask);
     sketch.destroy();
     expect(select.style.getPropertyValue("--drawably-check")).toBe("");
   });

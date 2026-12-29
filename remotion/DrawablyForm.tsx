@@ -30,7 +30,6 @@ const NATIVE = { border: "#8b8b8b", cardBorder: "#d4d4d4", face: "#efefef", trac
 
 // which sketch each piece of chrome belongs to; the pen draws them in order
 const PIECE = { card: 0, input: 1, check: 2, toggle: 3, button: 4 } as const;
-const PIECES = 5;
 
 interface SceneState {
   /** 0–1 draw-on per piece */
@@ -44,8 +43,6 @@ interface SceneState {
   press: number;
   done: number;
 }
-
-const still: SceneState = { enter: () => 0, fade: () => 0, typed: "", caret: false, tick: 0, knob: 0, press: 0, done: 0 };
 
 // a label set in the system face that becomes the pen in place: both faces
 // occupy the same box so nothing moves when they trade
@@ -129,7 +126,6 @@ function Scene({ s }: { s: SceneState }) {
 
 const CARD_PATH = segments(variants(rect(CARD.w, CARD.h, CARD.r), { ...ROUGH, seed: 901 })[0]);
 const CARD_LEN = totalLength(CARD_PATH);
-const CARD_START: [number, number] = [CARD.x + INSET + CARD.r, CARD.y + INSET];
 const CENTRE: [number, number] = [WIDTH / 2, HEIGHT / 2];
 
 const PLAIN_HOLD = sec(1.2);
